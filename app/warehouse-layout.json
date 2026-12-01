@@ -1,0 +1,197 @@
+{
+  "actual": {
+    "file": "Ingefix_actual_oficial.fsm",
+    "sha256": "4b14a445f9e1db9c33eac156b7201e1ba906d81912f3a57b1d2fb0b77258fea3",
+    "format": "FlexSim 25.2",
+    "objects": [
+      {
+        "name": "Puerta_Clientes",
+        "x": 6.0,
+        "y": -0.302201,
+        "z": 0.0,
+        "sx": 0.2,
+        "sy": 0.5,
+        "sz": 1.0,
+        "rz": 0.0
+      },
+      {
+        "name": "Puerta_Bodega",
+        "x": 2.4,
+        "y": 2.137456,
+        "z": 0.0,
+        "sx": 0.5,
+        "sy": 0.2,
+        "sz": 1.0,
+        "rz": 0.0
+      },
+      {
+        "name": "Porton",
+        "x": 7.0,
+        "y": 0.1,
+        "z": 0.0,
+        "sx": 2.0,
+        "sy": 0.2,
+        "sz": 1.0,
+        "rz": 0.0
+      },
+      {
+        "name": "R4",
+        "x": 0.0,
+        "y": 11.0,
+        "z": 0.0,
+        "sx": 8.0,
+        "sy": 1.0,
+        "sz": 5.5,
+        "rz": 0.0
+      },
+      {
+        "name": "R3",
+        "x": 0.0,
+        "y": 8.0,
+        "z": 0.0,
+        "sx": 6.0,
+        "sy": 1.0,
+        "sz": 5.5,
+        "rz": 0.0
+      },
+      {
+        "name": "R2",
+        "x": 0.0,
+        "y": 7.0,
+        "z": 0.0,
+        "sx": 6.0,
+        "sy": 1.0,
+        "sz": 5.5,
+        "rz": 0.0
+      },
+      {
+        "name": "R1",
+        "x": 0.0,
+        "y": 4.0,
+        "z": 0.0,
+        "sx": 6.0,
+        "sy": 1.0,
+        "sz": 5.5,
+        "rz": 0.0
+      },
+      {
+        "name": "Zona_Despacho",
+        "x": 7.400731,
+        "y": 5.69088,
+        "z": 0.0,
+        "sx": 2.2,
+        "sy": 2.0,
+        "sz": 0.02,
+        "rz": 0.0
+      },
+      {
+        "name": "Mesa_Packing",
+        "x": 9.0,
+        "y": 9.23505,
+        "z": 0.0,
+        "sx": 1.0,
+        "sy": 2.0,
+        "sz": 1.0,
+        "rz": 0.0
+      }
+    ]
+  },
+  "propuesto": {
+    "file": "Ingefix_propuesto_oficial.fsm",
+    "sha256": "968fbf7d5d08c35096abc467b708c098b35a7ae838a3f32329b01b81ead443e1",
+    "format": "FlexSim 25.2",
+    "objects": [
+      {
+        "name": "Puerta_Clientes",
+        "x": 6.0,
+        "y": -0.302201,
+        "z": 0.0,
+        "sx": 0.2,
+        "sy": 0.5,
+        "sz": 1.0,
+        "rz": 0.0
+      },
+      {
+        "name": "Puerta_Bodega",
+        "x": 2.4,
+        "y": 2.137456,
+        "z": 0.0,
+        "sx": 0.5,
+        "sy": 0.2,
+        "sz": 1.0,
+        "rz": 0.0
+      },
+      {
+        "name": "Porton",
+        "x": 7.0,
+        "y": 0.1,
+        "z": 0.0,
+        "sx": 2.0,
+        "sy": 0.2,
+        "sz": 1.0,
+        "rz": 0.0
+      },
+      {
+        "name": "R4",
+        "x": 0.0,
+        "y": 11.0,
+        "z": 0.0,
+        "sx": 8.0,
+        "sy": 1.0,
+        "sz": 5.5,
+        "rz": 0.0
+      },
+      {
+        "name": "R3",
+        "x": 0.0,
+        "y": 8.0,
+        "z": 0.0,
+        "sx": 6.0,
+        "sy": 1.0,
+        "sz": 5.5,
+        "rz": 0.0
+      },
+      {
+        "name": "R2",
+        "x": 0.0,
+        "y": 7.0,
+        "z": 0.0,
+        "sx": 6.0,
+        "sy": 1.0,
+        "sz": 5.5,
+        "rz": 0.0
+      },
+      {
+        "name": "R1",
+        "x": 0.0,
+        "y": 4.0,
+        "z": 0.0,
+        "sx": 6.0,
+        "sy": 1.0,
+        "sz": 5.5,
+        "rz": 0.0
+      },
+      {
+        "name": "Zona_Despacho",
+        "x": 7.400731,
+        "y": 5.69088,
+        "z": 0.0,
+        "sx": 2.2,
+        "sy": 2.0,
+        "sz": 0.02,
+        "rz": 0.0
+      },
+      {
+        "name": "Mesa_Packing",
+        "x": 9.0,
+        "y": 9.23505,
+        "z": 0.0,
+        "sx": 1.0,
+        "sy": 2.0,
+        "sz": 1.0,
+        "rz": 0.0
+      }
+    ]
+  },
+  "note": "Transformaciones extraídas de los FSM originales. Subdivisión de posiciones propuesta: 3 casilleros por módulo de 1 m, 5 niveles; confirmar capacidad, accesos y medidas en terreno."
+}

@@ -26,8 +26,10 @@ from urllib.parse import urlparse, parse_qs
 
 from domain import DEFAULT_SETTINGS, enrich
 import workflows
+import warehouse
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'integration'))
 import config as integration_config
+import send_picking as picking_bridge
 
 ROOT = Path(__file__).resolve().parents[1]
 DB = Path(os.environ.get('INGEFIX_DB_PATH',ROOT/'data'/'ingefix.db'))
@@ -35,7 +37,7 @@ LOCK = threading.RLock()
 ACCESS_CODE = None
 WAREHOUSE_CODE = None
 SESSIONS = {}
-RUNNING_REVISION = hashlib.sha256(b''.join((ROOT/p).read_bytes() for p in ('app/server.py','app/domain.py','app/static/app.js','app/static/operations.js','app/static/barcodes.js'))).hexdigest()[:16]
+RUNNING_REVISION = hashlib.sha256(b''.join((ROOT/p).read_bytes() for p in ('app/server.py','app/domain.py','app/warehouse.py','app/warehouse-layout.json','app/static/app.js','app/static/operations.js','app/static/barcodes.js','app/static/warehouse.js','app/static/warehouse-3d.js','app/static/warehouse.css'))).hexdigest()[:16]
 WORKSPACE_ID = hashlib.sha256(str(ROOT).lower().encode()).hexdigest()[:16]
 SYNC_STATUS={'last_attempt':None,'connected':False,'message':'Sin lectura comprobada'}
 FRONTEND_ORIGIN=os.environ.get('INGEFIX_FRONTEND_ORIGIN','https://ingefix-control-logistico-ui.onrender.com').rstrip('/')
@@ -86,6 +88,7 @@ def initialize():
         CREATE TABLE IF NOT EXISTS metadata(id INTEGER PRIMARY KEY,body TEXT);
         ''')
         workflows.initialize(db)
+        warehouse.initialize(db)
         if not db.execute('SELECT 1 FROM metadata').fetchone():
             seed = seed_data()
             for p in seed['products']:
@@ -132,15 +135,22 @@ def state(db):
     counts = [dict(r) for r in db.execute('SELECT * FROM counts ORDER BY created_at DESC')]
     orders = [dict(r) for r in db.execute('SELECT * FROM orders ORDER BY created_at DESC')]
     daily=[dict(r) for r in db.execute('SELECT * FROM daily')]
-    products = enrich([dict(r) for r in db.execute('SELECT * FROM products')],settings,counts,daily,orders)
+    raw_products=[dict(r) for r in db.execute('SELECT * FROM products')]
+    adjustments=warehouse.adjustments(db)
+    for p in raw_products:
+        p['wms_committed']=adjustments.get(p['code'],0)
+        p['reserved']+=p['wms_committed']
+    products = enrich(raw_products,settings,counts,daily,orders)
     operation=workflows.read_state(db,products)
+    warehouse_state=warehouse.read_state(db,products)
+    warehouse_state['bridge_configured']=bool(os.environ.get('INGEFIX_SOFTLAND_PICKING_URL') and os.environ.get('INGEFIX_SOFTLAND_PICKING_TOKEN'))
     meta = json.loads(db.execute('SELECT body FROM metadata WHERE id=1').fetchone()[0])
     meta.pop('products', None)
     imports = [dict(r) for r in db.execute('SELECT * FROM imports ORDER BY created_at DESC LIMIT 20')]
     last_sync=db.execute("SELECT created_at FROM audit WHERE action='Sincronización SQL de lectura' ORDER BY id DESC LIMIT 1").fetchone()
     integration=dict(configured=bool(integration_config.connection()),driver_available=bool(importlib.util.find_spec('pyodbc')),last_sync=last_sync[0] if last_sync else None,configuration=integration_config.load(),runtime=dict(SYNC_STATUS))
     evidence=json.loads((ROOT/'data'/'evidence.json').read_text(encoding='utf-8')) if (ROOT/'data'/'evidence.json').exists() else {}
-    return dict(products=products,settings=settings,counts=counts,orders=orders,metadata=meta,imports=imports,evidence=evidence,demand_history=daily,integration=integration,workflows=operation,
+    return dict(products=products,settings=settings,counts=counts,orders=orders,metadata=meta,imports=imports,evidence=evidence,demand_history=daily,integration=integration,workflows=operation,warehouse=warehouse_state,
                 audit=[dict(r) for r in db.execute('SELECT * FROM audit ORDER BY id DESC LIMIT 150')],
                 today=date.today().isoformat(),mode='local',connection='Archivos exportados · Softland no conectado')
 
@@ -202,6 +212,8 @@ def parse_import(db, body):
 
 
 def mutate(db,path,b):
+    if path.startswith('/api/warehouse/'):
+        return warehouse.mutate(db,path,b,(required,number,now,log),state(db)['products'])
     if path in ('/api/documents/preview','/api/documents/import','/api/inbound','/api/physical-events','/api/commitments','/api/reconcile','/api/credit-classify','/api/event-document'):
         return workflows.mutate(db,path,b,(required,number,now,log))
     if path=='/api/counts':
@@ -231,6 +243,11 @@ def mutate(db,path,b):
         code=required(b.get('code'),'SKU',100);loc=required(b.get('location'),'Location',80)
         if any(ord(ch)<32 for ch in loc):raise ValueError('Location has invalid control characters.')
         if not db.execute('SELECT 1 FROM products WHERE code=?',(code,)).fetchone():raise ValueError('SKU no encontrado')
+        if warehouse.location_locked(db,code):raise ValueError('Ubicación bloqueada por un picking activo')
+        if db.execute('SELECT 1 FROM products WHERE location=? AND code<>?',(loc,code)).fetchone():raise ValueError('La ubicación ya pertenece a otro SKU')
+        if loc in warehouse.SLOT_BY_CODE:
+            product=next(p for p in state(db)['products'] if p['code']==code)
+            if (product['abc']=='A' or product['priority_p1']) and warehouse.SLOT_BY_CODE[loc]['level']>2:raise ValueError('Prioridad P1: utilizar niveles 1 o 2')
         db.execute('UPDATE products SET location=? WHERE code=?',(loc,code))
         log(db,'Ubicación asignada',f'{code}: {loc} (asignación de prototipo; verificar en bodega)')
         return dict(ok=True)
@@ -461,7 +478,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header('Content-Length',str(len(content)));self.end_headers();self.wfile.write(content)
                 return
             if not self.authorized():return self.send(401,dict(error='Acceso requerido'))
-            if self.session_role()=='warehouse' and urlparse(self.path).path not in ('/api/counts','/api/locations'):
+            if self.session_role()=='warehouse' and urlparse(self.path).path not in ('/api/counts','/api/locations','/api/warehouse/scan','/api/warehouse/dispatch'):
                 return self.send(403,dict(error='Acceso de bodega: escaneo y conteo únicamente'))
             if urlparse(self.path).path=='/api/integration/config':
                 if not ipaddress.ip_address(self.client_address[0]).is_loopback:return self.send(403,dict(error='Configure la conexión desde el equipo servidor, no desde el teléfono de bodega'))
@@ -484,6 +501,7 @@ def main():
     parser.add_argument('--port',type=int,default=8765)
     parser.add_argument('--host',default=os.environ.get('HOST','127.0.0.1'))
     parser.add_argument('--no-browser',action='store_true')
+    parser.add_argument('--page',choices=('overview','warehouse'),default='overview')
     parser.add_argument('--lan',action='store_true',help='Piloto en red local con código de acceso temporal')
     parser.add_argument('--public-demo',action='store_true',help='Demostración pública sin código de acceso')
     args=parser.parse_args()
@@ -525,6 +543,22 @@ def main():
             except Exception:logging.exception('Sincronización programada no completada')
             stop_sync.wait(max(60,integration_config.load()['interval']))
     threading.Thread(target=sync_loop,daemon=True).start()
+    def picking_loop():
+        while not stop_sync.is_set():
+            endpoint=os.environ.get('INGEFIX_SOFTLAND_PICKING_URL','')
+            token=os.environ.get('INGEFIX_SOFTLAND_PICKING_TOKEN','')
+            if endpoint and token:
+                with LOCK,connect() as db:
+                    pending=[dict(r) for r in db.execute("SELECT * FROM softland_outbox WHERE status='pending' ORDER BY created_at LIMIT 50")]
+                for event in pending:
+                    try:
+                        receipt=picking_bridge.deliver(endpoint,token,event)
+                        with LOCK,connect() as db:
+                            mutate(db,'/api/warehouse/outbox-ack',dict(event_id=event['id'],receipt=receipt,operator='Puente Softland automático'))
+                    except Exception:
+                        logging.error('Mensaje picking %s permanece pendiente: no hay acuse validado',event['id'])
+            stop_sync.wait(10)
+    threading.Thread(target=picking_loop,daemon=True).start()
     if args.lan:
         addresses=sorted({a[4][0] for a in socket.getaddrinfo(socket.gethostname(),None,socket.AF_INET) if not a[4][0].startswith('127.')})
         (ROOT/'data'/'public-access-codes.txt').write_text('Código administrador: '+str(ACCESS_CODE)+'\nCódigo exclusivo de bodega: '+str(WAREHOUSE_CODE)+'\n',encoding='utf-8')
@@ -533,7 +567,7 @@ def main():
         print(f'Codigo administrador: {ACCESS_CODE}',flush=True)
         for address in addresses:print(f'BODEGA: http://{address}:{args.port}/bodega',flush=True)
         print(f'Codigo exclusivo de bodega: {WAREHOUSE_CODE}',flush=True)
-    if not args.no_browser:webbrowser.open(url)
+    if not args.no_browser:webbrowser.open(url+('/#warehouse' if args.page=='warehouse' else ''))
     try:server.serve_forever()
     except KeyboardInterrupt:pass
     finally:stop_sync.set();server.server_close()

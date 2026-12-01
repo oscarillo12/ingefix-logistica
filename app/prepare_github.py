@@ -9,20 +9,26 @@ for folder in ('app','integration','tests'):
     for source in (root/folder).rglob('*'):
         if not source.is_file() or '__pycache__' in source.parts or source.name=='build_evidence.py':continue
         destination=target/source.relative_to(root);destination.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(source,destination)
-for name in ('INICIAR.bat','INICIAR_MOVIL.bat','.gitignore','requirements-import.txt'):
+for name in ('INICIAR.bat','INICIAR_P1.bat','INICIAR_MOVIL.bat','.gitignore','requirements-import.txt'):
     shutil.copy2(root/name,target/name)
 shutil.copy2(root/'render.yaml',target/'render.yaml')
 for name in ('seed.json','evidence.json','ledger.json'):
     if (root/'data'/name).is_file():
         (target/'data').mkdir(exist_ok=True);shutil.copy2(root/'data'/name,target/'data'/name)
 shutil.copy2(root/'render.yaml',target/'render.yaml')
-for name in ('OPERACION_V3.md','VALOR_PARA_INGEFIX.md'):
+for name in ('OPERACION_V3.md','VALOR_PARA_INGEFIX.md','P1_BODEGA_PICKING.md'):
     (target/'docs').mkdir(exist_ok=True);shutil.copy2(root/'docs'/name,target/'docs'/name)
 (target/'README.md').write_text('''# INGEFIX · Control y disponibilidad de inventario
 
 Software local para complementar Softland con conteo cíclico ABC, etiquetas Code 128,
 escaneo móvil, compromisos próximos, predicción de salidas, ROP explicado, recepción
 parcial y conciliación logística de notas de crédito.
+
+Incluye bodega 3D basada en los modelos FlexSim, ubicaciones codificadas,
+prioridad P1 para 147 SKU, ruta de picking, reservas, escaneo al retirar y
+embalar, revisión 5S y cola de señales de salida para un puente Softland.
+Consultar [operación P1](docs/P1_BODEGA_PICKING.md). El puente real requiere
+configuración y validación de TI.
 
 ## Ejecutar
 
@@ -67,6 +73,6 @@ jobs:
 with zipfile.ZipFile(root/'INGEFIX-codigo-github.zip','w',zipfile.ZIP_DEFLATED) as archive:
     for path in target.rglob('*'):
         rel=path.relative_to(target)
-        approved=rel.parts[0] in ('app','integration','tests','docs','.github') or len(rel.parts)==1 and rel.name in ('README.md','.gitignore','INICIAR.bat','INICIAR_MOVIL.bat','requirements-import.txt')
+        approved=rel.parts[0] in ('app','integration','tests','docs','.github') or len(rel.parts)==1 and rel.name in ('README.md','.gitignore','INICIAR.bat','INICIAR_P1.bat','INICIAR_MOVIL.bat','requirements-import.txt')
         if path.is_file() and approved and '__pycache__' not in path.parts and path.suffix not in ('.db','.log','.pyc'):archive.write(path,rel)
 print('Código preparado en github-source; datos privados excluidos.')

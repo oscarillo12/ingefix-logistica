@@ -4,6 +4,12 @@ Software local para complementar Softland con conteo cíclico ABC, etiquetas Cod
 escaneo móvil, compromisos próximos, predicción de salidas, ROP explicado, recepción
 parcial y conciliación logística de notas de crédito.
 
+Incluye bodega 3D basada en los modelos FlexSim, ubicaciones codificadas,
+prioridad P1 para 147 SKU, ruta de picking, reservas, escaneo al retirar y
+embalar, revisión 5S y cola de señales de salida para un puente Softland.
+Consultar [operación P1](docs/P1_BODEGA_PICKING.md). El puente real requiere
+configuración y validación de TI.
+
 ## Ejecutar
 
 Python 3.12+. Abrir INICIAR.bat o ejecutar `python app/server.py`.
