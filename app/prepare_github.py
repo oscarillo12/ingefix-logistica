@@ -16,7 +16,7 @@ for name in ('seed.json','evidence.json','ledger.json'):
     if (root/'data'/name).is_file():
         (target/'data').mkdir(exist_ok=True);shutil.copy2(root/'data'/name,target/'data'/name)
 shutil.copy2(root/'render.yaml',target/'render.yaml')
-for name in ('OPERACION_V3.md','VALOR_PARA_INGEFIX.md','P1_BODEGA_PICKING.md','INTEGRACION_SOFTLAND_INVESTIGADA.md'):
+for name in ('OPERACION_V3.md','VALOR_PARA_INGEFIX.md','P1_BODEGA_PICKING.md','INTEGRACION_SOFTLAND_INVESTIGADA.md','WMS_TELEFONO.md'):
     (target/'docs').mkdir(exist_ok=True);shutil.copy2(root/'docs'/name,target/'docs'/name)
 (target/'README.md').write_text('''# INGEFIX · Control y disponibilidad de inventario
 

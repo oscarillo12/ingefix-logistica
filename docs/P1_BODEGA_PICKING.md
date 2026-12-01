@@ -1,5 +1,7 @@
 # P1 · Bodega 3D, ubicaciones y picking
 
+**Teléfono WMS:** el botón **Simulador WMS** abre una pantalla smartphone con lectura correcta/incorrecta, retiro, embalaje y confirmación en modo aislado. Cada pedido activo tiene **Validar en teléfono** para registrar su operación real. [Guía del teléfono y la demostración](WMS_TELEFONO.md).
+
 **Actualización:** la bodega 3D es la pantalla principal. Preparar pedido reconoce cualquier código del maestro y permite confirmar una posición faltante dentro del mismo formulario. ROP genera tareas persistentes para el bodeguero; su resultado queda trazado sin ajustar automáticamente Softland. En Reposición hay una gráfica por SKU con posición registrada, umbrales y consumo proyectado, descargable en SVG. Ver [integración Softland investigada](INTEGRACION_SOFTLAND_INVESTIGADA.md).
 
 Abrir `INICIAR_P1.bat` para entrar directamente al plano, o `INICIAR.bat` y **Bodega 3D · Picking**. Dirección local: `http://127.0.0.1:8765/#warehouse`. En teléfono: `INICIAR_MOVIL.bat`, dirección `/bodega#warehouse` y código exclusivo de bodega.
