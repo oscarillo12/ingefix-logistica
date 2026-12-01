@@ -73,6 +73,20 @@ def adjustments(db):
 def location_locked(db,code):
     return bool(db.execute("SELECT 1 FROM pick_lines l JOIN picks p ON p.id=l.order_id WHERE l.code=? AND p.status IN ('picking','packing')",(code,)).fetchone())
 
+def availability_error(p,quantity):
+    """Explain why a recognized SKU cannot be reserved; never invent a balance."""
+    unit=p.get('unit') or 'unidades'
+    source=p.get('snapshot_at') or 'fecha no informada'
+    hold=p.get('five_s')
+    if hold and hold['status']!='restored':
+        return f"{p['code']}: producto bloqueado por revisión 5S. El encargado debe revisar su estado antes de preparar un pedido."
+    available=p.get('wms_available')
+    if available is None:
+        return f"{p['code']}: saldo sin informar. Importe un saldo actualizado de Softland para la bodega 08; una ubicación o un conteo no crea existencias."
+    if quantity>available:
+        return f"{p['code']}: solicitas {quantity:g} {unit}; disponible {available:g} {unit} (saldo ERP {p['erp_stock']:g}, fuente {source}). Actualiza el saldo desde Softland; si falta una recepción, regístrala en el ERP e importa el saldo resultante."
+    return None
+
 def route(lines):
     # Each aisle is reached from the right-hand longitudinal corridor.
     remaining=list(lines);ordered=[];current_y=9.235
@@ -182,6 +196,8 @@ def mutate(db,path,b,helpers,products):
             p=bycode.get(code)
             if not p or code in seen:raise ValueError('SKU desconocido o repetido')
             seen.add(code)
+            shortage=availability_error(p,qty)
+            if shortage:raise ValueError(shortage)
             loc=p['location']
             if loc not in SLOT_BY_CODE:
                 loc=line.get('location')
@@ -190,7 +206,6 @@ def mutate(db,path,b,helpers,products):
                 if location_locked(db,code):raise ValueError('Producto bloqueado por otro picking')
                 if loc in new_locations.values() or db.execute('SELECT 1 FROM products WHERE location=? AND code<>?',(loc,code)).fetchone():raise ValueError('Una de las posiciones seleccionadas ya está ocupada')
                 new_locations[code]=loc
-            if p['wms_available'] is None or qty>p['wms_available']:raise ValueError(f'{code}: saldo disponible insuficiente o desconocido')
             checked.append((code,loc,qty,p['snapshot_version']))
         ident='PK-'+uuid.uuid4().hex[:10].upper()
         for code,loc in new_locations.items():

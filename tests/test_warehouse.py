@@ -36,6 +36,15 @@ class WarehouseTests(unittest.TestCase):
         other=next(p for p in server.state(self.db)['products'] if p['code']!=self.code)
         self.call('assign',code=other['code'],location='TCO-R1-M01-N1-C1')
         with self.assertRaises(ValueError):self.call('assign',code=self.code,location='TCO-R1-M01-N1-C1')
+    def test_zero_balance_error_explains_source_without_confusing_unknown(self):
+        code='QUGOCA-0250004GPR'
+        self.db.execute("UPDATE products SET erp_stock=0,reserved=0,location='' WHERE code=?",(code,))
+        with self.assertRaisesRegex(ValueError,'disponible 0 UN.*2026-11-16'):
+            self.call('orders',request_id=str(uuid.uuid4()),reference='NV-ZERO',lines=[dict(code=code,quantity=1)])
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM picks').fetchone()[0],0)
+        self.db.execute('UPDATE products SET erp_stock=NULL WHERE code=?',(code,))
+        with self.assertRaisesRegex(ValueError,'saldo sin informar'):
+            self.call('orders',request_id=str(uuid.uuid4()),reference='NV-UNKNOWN',lines=[dict(code=code,quantity=1)])
     def test_scanning_mismatch_excess_and_stage_order(self):
         ident=self.order()
         for body in [dict(code='WRONG',location='TCO-R3-M06-N1-C3',stage='picked'),dict(code=self.code,location='WRONG',stage='picked'),dict(code=self.code,stage='packed')]:
