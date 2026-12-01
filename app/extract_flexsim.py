@@ -15,7 +15,7 @@ def extract(path):
     result = []
     for index, node in enumerate(nodes):
         name = node.group(1).decode()
-        if not (re.fullmatch(r'R[1-4]', name) or name in ('Mesa_Packing', 'Zona_Despacho', 'Puerta_Bodega', 'Puerta_Clientes', 'Porton')):
+        if not (re.fullmatch(r'R[1-4]|Pillar\d+', name) or name in ('Mesa_Packing', 'Zona_Despacho', 'Puerta_Bodega', 'Puerta_Clientes', 'Porton','Pallets','Transpaleta','Productos_Colgados1','Productos_Colgados2')):
             continue
         end = nodes[index+1].start() if index+1 < len(nodes) else len(tree)
         values = {}

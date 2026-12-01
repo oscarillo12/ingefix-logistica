@@ -37,7 +37,7 @@ LOCK = threading.RLock()
 ACCESS_CODE = None
 WAREHOUSE_CODE = None
 SESSIONS = {}
-RUNNING_REVISION = hashlib.sha256(b''.join((ROOT/p).read_bytes() for p in ('app/server.py','app/domain.py','app/warehouse.py','app/warehouse-layout.json','app/static/app.js','app/static/operations.js','app/static/barcodes.js','app/static/warehouse.js','app/static/warehouse-3d.js','app/static/warehouse.css'))).hexdigest()[:16]
+RUNNING_REVISION = hashlib.sha256(b''.join((ROOT/p).read_bytes() for p in ('app/server.py','app/domain.py','app/warehouse.py','app/warehouse-layout.json','app/static/app.js','app/static/operations.js','app/static/barcodes.js','app/static/warehouse.js','app/static/warehouse-scene.js','app/static/warehouse-console.js','app/static/warehouse-console.css','app/static/warehouse.css'))).hexdigest()[:16]
 WORKSPACE_ID = hashlib.sha256(str(ROOT).lower().encode()).hexdigest()[:16]
 SYNC_STATUS={'last_attempt':None,'connected':False,'message':'Sin lectura comprobada'}
 FRONTEND_ORIGIN=os.environ.get('INGEFIX_FRONTEND_ORIGIN','https://ingefix-control-logistico-ui.onrender.com').rstrip('/')
@@ -144,6 +144,7 @@ def state(db):
     operation=workflows.read_state(db,products)
     warehouse_state=warehouse.read_state(db,products)
     warehouse_state['bridge_configured']=bool(os.environ.get('INGEFIX_SOFTLAND_PICKING_URL') and os.environ.get('INGEFIX_SOFTLAND_PICKING_TOKEN'))
+    warehouse_state['alert_bridge_configured']=bool(os.environ.get('INGEFIX_SOFTLAND_ALERT_URL') and os.environ.get('INGEFIX_SOFTLAND_ALERT_TOKEN'))
     meta = json.loads(db.execute('SELECT body FROM metadata WHERE id=1').fetchone()[0])
     meta.pop('products', None)
     imports = [dict(r) for r in db.execute('SELECT * FROM imports ORDER BY created_at DESC LIMIT 20')]
@@ -221,6 +222,10 @@ def mutate(db,path,b):
         if db.execute('SELECT 1 FROM counts WHERE id=?',(count_id,)).fetchone():
             return dict(id=count_id,already_saved=True)
         code=required(b.get('code'),'SKU',100)
+        if b.get('task_id'):
+            state(db)
+            task=db.execute('SELECT * FROM warehouse_count_tasks WHERE id=?',(b['task_id'],)).fetchone()
+            if not task or task['code']!=code or task['status'] not in ('pending','assigned'):raise ValueError('La tarea de conteo cambió o ya fue atendida; actualice la bodega')
         p=db.execute('SELECT * FROM products WHERE code=?',(code,)).fetchone()
         if not p: raise ValueError('SKU no encontrado')
         loc=str(b.get('location') or p['location'] or '').strip()[:80]
@@ -237,6 +242,7 @@ def mutate(db,path,b):
             db.execute('UPDATE products SET location=? WHERE code=?',(loc,code))
             log(db,'Location observed during count',f'{code}: {loc}')
         db.execute('INSERT INTO counts VALUES(?,?,?,?,?,?,?,?,?,?,?)',(count_id,code,qty,p['erp_stock'],loc,op,reason,note,now(),p['snapshot_version'],'pendiente' if qty!=p['erp_stock'] else 'coincide'))
+        warehouse.complete_count_tasks(db,code,count_id,qty,op,now())
         log(db,'Conteo fisico',f'{code}: {qty} en {loc or "location pending"}, responsable {op}; sin ajuste de Softland')
         return dict(id=count_id)
     if path=='/api/locations':
@@ -396,7 +402,8 @@ class Handler(BaseHTTPRequestHandler):
                     ('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; frame-ancestors 'self'")]:self.send_header(k,v)
         if urlparse(self.path).path.startswith('/api/'):self.send_cors_headers()
         for k,v in (extra_headers or {}).items():self.send_header(k,v)
-        self.end_headers();self.wfile.write(content)
+        try:self.end_headers();self.wfile.write(content)
+        except (BrokenPipeError,ConnectionAbortedError,ConnectionResetError):return
     def do_OPTIONS(self):
         if not self.valid_host():return self.send(403,dict(error='Host no permitido'))
         if not urlparse(self.path).path.startswith('/api/') or not self.allowed_origin(self.headers.get('Origin')):
@@ -445,7 +452,7 @@ class Handler(BaseHTTPRequestHandler):
             out=io.StringIO();w=csv.writer(out,delimiter=';');w.writerow(['id','code','quantity','status','created_at','scenario','reason'])
             for r in rows:w.writerow([csv_safe(v) for v in r.values()])
             return self.send(200,('\ufeff'+out.getvalue()).encode(),'text/csv; charset=utf-8',{'Content-Disposition':'attachment; filename="solicitudes-ingefix.csv"'})
-        if path=='/api/health':return self.send(200,dict(ok=True,application='ingefix',revision=RUNNING_REVISION,workspace=WORKSPACE_ID,mode='local',erp_connected=False))
+        if path=='/api/health':return self.send(200,dict(ok=True,application='ingefix',revision=RUNNING_REVISION,workspace=WORKSPACE_ID,mode='local',erp_connected=bool(SYNC_STATUS['connected']),capabilities=['warehouse_3d','guided_picking','rop_count_tasks','separate_erp_channels']))
         if path in ('/','/bodega'):path='/index.html'
         file=(ROOT/'app'/'static'/path.lstrip('/')).resolve()
         if not file.is_relative_to((ROOT/'app'/'static').resolve()) or not file.is_file():return self.send(404,dict(error='No encontrado'))
@@ -478,7 +485,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header('Content-Length',str(len(content)));self.end_headers();self.wfile.write(content)
                 return
             if not self.authorized():return self.send(401,dict(error='Acceso requerido'))
-            if self.session_role()=='warehouse' and urlparse(self.path).path not in ('/api/counts','/api/locations','/api/warehouse/scan','/api/warehouse/dispatch'):
+            if self.session_role()=='warehouse' and urlparse(self.path).path not in ('/api/counts','/api/locations','/api/warehouse/scan','/api/warehouse/dispatch','/api/warehouse/count-task'):
                 return self.send(403,dict(error='Acceso de bodega: escaneo y conteo únicamente'))
             if urlparse(self.path).path=='/api/integration/config':
                 if not ipaddress.ip_address(self.client_address[0]).is_loopback:return self.send(403,dict(error='Configure la conexión desde el equipo servidor, no desde el teléfono de bodega'))
@@ -545,17 +552,23 @@ def main():
     threading.Thread(target=sync_loop,daemon=True).start()
     def picking_loop():
         while not stop_sync.is_set():
-            endpoint=os.environ.get('INGEFIX_SOFTLAND_PICKING_URL','')
-            token=os.environ.get('INGEFIX_SOFTLAND_PICKING_TOKEN','')
-            if endpoint and token:
+            try:
+                with LOCK,connect() as db:state(db)
+            except Exception:
+                logging.error('No se pudo actualizar la bandeja de alertas WMS; se reintentará')
+            if os.environ.get('INGEFIX_SOFTLAND_PICKING_URL') or os.environ.get('INGEFIX_SOFTLAND_ALERT_URL'):
                 with LOCK,connect() as db:
-                    pending=[dict(r) for r in db.execute("SELECT * FROM softland_outbox WHERE status='pending' ORDER BY created_at LIMIT 50")]
+                    pending=picking_bridge.pending(db)
                 for event in pending:
+                    endpoint,token=picking_bridge.endpoint_for(event)
+                    if not endpoint or not token:continue
                     try:
                         receipt=picking_bridge.deliver(endpoint,token,event)
                         with LOCK,connect() as db:
+                            picking_bridge.record_attempt(db,event)
                             mutate(db,'/api/warehouse/outbox-ack',dict(event_id=event['id'],receipt=receipt,operator='Puente Softland automático'))
                     except Exception:
+                        with LOCK,connect() as db:picking_bridge.record_attempt(db,event,error=True)
                         logging.error('Mensaje picking %s permanece pendiente: no hay acuse validado',event['id'])
             stop_sync.wait(10)
     threading.Thread(target=picking_loop,daemon=True).start()

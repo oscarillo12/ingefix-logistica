@@ -1,0 +1,41 @@
+'use strict';
+// World-space geometry with orbit, elevation, depth sorting and hit testing.
+window.WarehouseScene=class {
+ constructor(canvas,data,options){this.canvas=canvas;this.data=data;this.options=options;this.angle=options.angle??-.72;this.zoom=options.zoom??1.12;this.elevation=options.elevation??.57;this.hits=[];this.bind();this.draw()}
+ bind(){const c=this.canvas;let start=null,moved=false;c.onpointerdown=e=>{start=[e.clientX,e.clientY,this.angle,this.elevation];moved=false;c.setPointerCapture(e.pointerId)};c.onpointermove=e=>{if(!start)return;if(Math.hypot(e.clientX-start[0],e.clientY-start[1])>5)moved=true;this.angle=start[2]+(e.clientX-start[0])*.006;this.elevation=Math.min(.94,Math.max(.23,start[3]+(e.clientY-start[1])*.002));this.draw()};c.onpointerup=e=>{if(!moved){const r=c.getBoundingClientRect(),hit=[...this.hits].reverse().find(h=>this.inside(e.clientX-r.left,e.clientY-r.top,h.poly));if(hit)this.options.select(hit.slot)}start=null;this.options.view?.(this.angle,this.zoom,this.elevation)};c.onpointercancel=()=>start=null;c.onwheel=e=>{e.preventDefault();this.zoom=Math.min(2.4,Math.max(.55,this.zoom-e.deltaY*.001));this.draw();this.options.view?.(this.angle,this.zoom,this.elevation)}}
+ inside(x,y,p){let hit=false;for(let i=0,j=p.length-1;i<p.length;j=i++){const a=p[i],b=p[j];if((a[1]>y)!==(b[1]>y)&&x<(b[0]-a[0])*(y-a[1])/(b[1]-a[1])+a[0])hit=!hit}return hit}
+ draw(){
+  const c=this.canvas,r=c.getBoundingClientRect();if(!r.width||!r.height)return;const dpr=devicePixelRatio||1;c.width=r.width*dpr;c.height=r.height*dpr;const ctx=c.getContext('2d');ctx.scale(dpr,dpr);const w=r.width,h=r.height,background=ctx.createLinearGradient(0,0,0,h);background.addColorStop(0,'#203a40');background.addColorStop(1,'#10252b');ctx.fillStyle=background;ctx.fillRect(0,0,w,h);
+  const scale=Math.min(w/17.5,h/15.5)*this.zoom,co=Math.cos(this.angle),si=Math.sin(this.angle),tilt=this.elevation,vertical=Math.sqrt(1-tilt*tilt);
+  const project=(x,y,z=0)=>{x-=4.8;y-=5.5;return[w*.48+(x*co-y*si)*scale,h*.64+(x*si+y*co)*scale*tilt-z*scale*vertical]};
+  const polygon=(points,fill,stroke,width=.6)=>{ctx.beginPath();points.forEach((p,i)=>i?ctx.lineTo(...p):ctx.moveTo(...p));ctx.closePath();if(fill){ctx.fillStyle=fill;ctx.fill()}if(stroke){ctx.strokeStyle=stroke;ctx.lineWidth=width;ctx.stroke()}};
+  const line=(points,color,width=1,dash=[])=>{ctx.beginPath();points.forEach((p,i)=>i?ctx.lineTo(...p):ctx.moveTo(...p));ctx.strokeStyle=color;ctx.lineWidth=width;ctx.setLineDash(dash);ctx.stroke();ctx.setLineDash([])};
+  const label=(text,x,y,z=0,color='#d4e2dd',size=12,back=false)=>{const p=project(x,y,z);ctx.font=`600 ${size}px system-ui`;ctx.textAlign='center';if(back){const tw=ctx.measureText(text).width;ctx.fillStyle='#122c32';ctx.fillRect(p[0]-tw/2-8,p[1]-size-4,tw+16,size+11)}ctx.fillStyle=color;ctx.fillText(text,...p)};
+  const footprint=[[-.5,-1.4],[10.7,-1.4],[10.7,12],[-.5,12]];
+  polygon(footprint.map(p=>project(...p,-.16)),'#516c71');polygon(footprint.map(p=>project(...p)),'#d4ddd7','#8ea49a',1);
+  for(let x=0;x<=10;x++)line([project(x,-1.4),project(x,12)],'#b5c4ba',.5);
+  for(let y=-1;y<=12;y++)line([project(-.5,y),project(10.7,y)],'#b5c4ba',.5);
+  for(const y of[5.2,5.8,9.2,9.8])line([project(0,y,.015),project(9.6,y,.015)],'#f1d884',1.5,[5,6]);
+  line([project(9.6,.2,.015),project(9.6,11.5,.015)],'#e7be58',2,[6,6]);
+  const objects=[],occupied=new Map(this.data.products.filter(p=>p.location).map(p=>[p.location,p])),source=this.data.layout.objects;
+  const box=(x,y,z,sx,sy,sz,color,slot=null,alpha=1,carton=false)=>objects.push({x,y,z,sx,sy,sz,color,slot,alpha,carton,depth:(x+sx/2)*si+(y+sy/2)*co});
+  const zone=(x,y,sx,sy,color)=>polygon([[x,y],[x+sx,y],[x+sx,y+sy],[x,y+sy]].map(p=>project(...p,.025)),color,'#849e92',1);
+  const dispatch=source.find(o=>o.name==='Zona_Despacho');if(dispatch){zone(dispatch.x,dispatch.y,dispatch.sx,dispatch.sy,'#a6c8b4');label('DESPACHO',dispatch.x+dispatch.sx/2,dispatch.y+dispatch.sy/2,.03,'#35594b',10)}
+  for(const rack of source.filter(o=>/^R[1-4]$/.test(o.name))){zone(rack.x-.1,rack.y-.58,rack.sx+.2,1.16,'#aebdb2');for(let level=0;level<=5;level++){const z=level*1.1;box(rack.x,rack.y-.48,z,rack.sx,.96,.045,'#9aaca4');for(const yy of[-.5,.48])box(rack.x,rack.y+yy,z-.025,rack.sx,.045,.11,'#db8544')}for(let bay=0;bay<=Math.round(rack.sx);bay++)for(const yy of[-.5,.48])box(rack.x+bay,rack.y+yy,0,.055,.055,5.53,'#3b6578')}
+  for(const s of this.data.slots){const p=occupied.get(s.code);if(!p)continue;let color=p.abc==='A'?'#a9bd82':p.abc==='B'?'#8eb7b5':'#b1b7b4';if(p.wms_committed)color='#d2a45c';if(p.count_alert)color='#e6a451';if(p.wms_alert)color='#d97365';if(p.five_s&&p.five_s.status!=='restored')color='#ad8ba9';if(this.options.selected===s.code)color='#d6e99b';box(s.x-.12,s.y-.38,s.z-.47,.24,.7,.72,color,s,p.is_proposal?.66:1,true)}
+  // Preserve all source coordinates; display only pillars inside this footprint.
+  for(const p of source.filter(o=>/^Pillar/.test(o.name)&&o.x>=-.5&&o.x<=10.7&&o.y>=-1.4&&o.y<=12))box(p.x,p.y,0,p.sx,p.sy,p.sz,'#6d8989');
+  const pallet=source.find(o=>o.name==='Pallets');if(pallet){box(pallet.x,pallet.y,0,pallet.sx,pallet.sy,pallet.sz,'#ac8e63');for(let i=0;i<4;i++)box(pallet.x+i*.3,pallet.y,pallet.sz,.22,pallet.sy,.05,'#c7a573')}
+  const jack=source.find(o=>o.name==='Transpaleta');if(jack){box(jack.x,jack.y,0,.14,1.15,.12,'#d6ae46');box(jack.x+.4,jack.y,0,.14,1.15,.12,'#d6ae46');box(jack.x+.2,jack.y+.9,0,.13,.13,1.05,'#45616a')}
+  const mesa=source.find(o=>o.name==='Mesa_Packing');if(mesa){for(const x of[-.45,.4])for(const y of[-.9,.85])box(mesa.x+x,mesa.y+y,0,.08,.08,.85,'#4c6e75');box(mesa.x-.5,mesa.y-1,.85,1,2,.12,'#e2c89c');box(mesa.x-.25,mesa.y-.3,.97,.4,.45,.35,'#baa17a')}
+  this.hits=[];const tint=(hex,m)=>'#'+hex.slice(1).match(/../g).map(v=>Math.min(255,Math.round(parseInt(v,16)*m)).toString(16).padStart(2,'0')).join('');
+  for(const o of objects.sort((a,b)=>a.depth-b.depth)){const{x,y,z,sx,sy,sz}=o,P=(dx,dy,dz)=>project(x+dx,y+dy,z+dz),faces=[{v:[[0,0,0],[sx,0,0],[sx,0,sz],[0,0,sz]],m:.8},{v:[[sx,0,0],[sx,sy,0],[sx,sy,sz],[sx,0,sz]],m:.88},{v:[[0,sy,0],[0,0,0],[0,0,sz],[0,sy,sz]],m:.78},{v:[[sx,sy,0],[0,sy,0],[0,sy,sz],[sx,sy,sz]],m:.91}],visible=faces.filter((f,i)=>[co<0,si>0,si<0,co>0][i]);visible.push({v:[[0,0,sz],[sx,0,sz],[sx,sy,sz],[0,sy,sz]],m:1.12});ctx.globalAlpha=o.alpha;for(const f of visible){const points=f.v.map(p=>P(...p));polygon(points,tint(o.color,f.m),o.carton?'#526b62':'#41626a',o.carton?.35:.4);if(o.slot)this.hits.push({slot:o.slot,poly:points})}if(o.carton)line([P(sx/2,0,sz+.003),P(sx/2,sy,sz+.003)],'#dcd1ab',1);ctx.globalAlpha=1}
+  if(this.options.route?.length){line(this.options.route.map(p=>project(p[0],p[1],.08)),'#233e37',6);line(this.options.route.map(p=>project(p[0],p[1],.08)),'#c6ef91',3,[9,5]);let stop=0;for(let i=2;i<this.options.route.length-1;i+=3){const p=project(...this.options.route[i],.12);ctx.beginPath();ctx.arc(...p,10,0,Math.PI*2);ctx.fillStyle='#d9f3b6';ctx.fill();ctx.fillStyle='#254c3b';ctx.font='bold 11px system-ui';ctx.textAlign='center';ctx.fillText(String(++stop),p[0],p[1]+4)}}
+  for(const rack of source.filter(o=>/^R[1-4]$/.test(o.name)))label(rack.name,rack.x+rack.sx/2,rack.y,5.86,'#f2f4e9',14,true);
+  if(mesa)label('PACKING',mesa.x,mesa.y,1.8,'#eed5a2',11,true);
+  const pins=this.data.products.filter(p=>p.location&&(p.count_alert||p.wms_alert||p.location===this.options.selected));
+  for(const p of pins.slice(0,70)){const slot=this.data.slots.find(s=>s.code===p.location);if(!slot)continue;const q=project(slot.x,slot.y,6.25+(slot.cell-1)*.24),base=project(slot.x,slot.y,slot.z),selected=p.location===this.options.selected,color=p.wms_alert?'#ef8273':p.count_alert?'#f3c270':'#c8e59b';line([base,q],color,selected?2:1,[3,3]);ctx.beginPath();ctx.arc(q[0],q[1],selected?8:6,0,Math.PI*2);ctx.fillStyle=color;ctx.fill();ctx.strokeStyle='#203a34';ctx.lineWidth=2;ctx.stroke();this.hits.push({slot,poly:[[q[0]-11,q[1]-11],[q[0]+11,q[1]-11],[q[0]+11,q[1]+11],[q[0]-11,q[1]+11]]})}
+  label('ACCESO / RECEPCIÓN',5,.15,.12,'#3b5e52',10);
+  ctx.textAlign='left';ctx.fillStyle='#b1cbc6';ctx.font='12px system-ui';ctx.fillText(w<450?'Arrastra para girar · Toca para seleccionar':'Gira y eleva arrastrando · Acerca con la rueda · Selecciona un producto',18,h-18);
+ }
+};

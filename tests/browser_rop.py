@@ -28,7 +28,7 @@ def main():
                 page=browser.new_page(viewport={'width':1536,'height':1080});errors=[]
                 page.add_init_script("localStorage.setItem('ingefix-tour-v3','done')")
                 page.on('pageerror',lambda e:errors.append(str(e)))
-                page.goto(url+'/#replenish');page.locator('.rop-formula').wait_for()
+                page.goto(url+'/#replenish');page.locator('.rop-technical-details summary').click();page.locator('.rop-formula').wait_for()
                 assert page.locator('.symbolic-cycle').count()==1
                 assert page.locator('.rop-cycle-chart').count()==0
                 assert page.locator('.rop-formula-total').inner_text().find('ROP pendiente')!=-1
@@ -38,7 +38,7 @@ def main():
                     config=dict(DEFAULT_SETTINGS,period_days=90,period_confirmed=True,
                                 lead_days=7,buffer_days=3,review_days=7,planning_confirmed=True)
                     server.mutate(db,'/api/settings',config)
-                page.reload();page.locator('.rop-cycle-chart').wait_for()
+                page.reload();page.locator('.rop-technical-details summary').click();page.locator('.rop-cycle-chart').wait_for()
                 page.locator('#rop-product').select_option('2ABFESS11510M00')
                 data=page.request.get(url+'/api/state').json()
                 p=next(p for p in data['products'] if p['code']=='2ABFESS11510M00')

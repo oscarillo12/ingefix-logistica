@@ -1,5 +1,7 @@
 # P1 · Bodega 3D, ubicaciones y picking
 
+**Actualización:** la bodega 3D es la pantalla principal. Preparar pedido reconoce cualquier código del maestro y permite confirmar una posición faltante dentro del mismo formulario. ROP genera tareas persistentes para el bodeguero; su resultado queda trazado sin ajustar automáticamente Softland. En Reposición hay una gráfica por SKU con posición registrada, umbrales y consumo proyectado, descargable en SVG. Ver [integración Softland investigada](INTEGRACION_SOFTLAND_INVESTIGADA.md).
+
 Abrir `INICIAR_P1.bat` para entrar directamente al plano, o `INICIAR.bat` y **Bodega 3D · Picking**. Dirección local: `http://127.0.0.1:8765/#warehouse`. En teléfono: `INICIAR_MOVIL.bat`, dirección `/bodega#warehouse` y código exclusivo de bodega.
 
 ## Presentación a la comisión
@@ -42,7 +44,7 @@ Configurar en el entorno del servidor `INGEFIX_SOFTLAND_PICKING_URL` y `INGEFIX_
 
 Cada POST lleva `Idempotency-Key` con el ID del evento y un JSON con `event_id`, `type=picking.dispatched`, `order_id`, `reference`, `warehouse=08`, `operator`, `created_at` y `lines` con `code`, `quantity`, `location`.
 
-El puente debe deduplicar por `event_id` **antes de crear cualquier documento ERP** y responder con el mismo `event_id` y un `receipt` no vacío. Un error de red o un acuse inválido conserva el mensaje pendiente. Un reintento puede repetir la petición con la misma clave. No se siguen redirecciones con el token.
+El puente debe deduplicar por `event_id` **antes de crear cualquier documento ERP** y responder con el mismo `event_id` y un `receipt` no vacío. Un error de red o un acuse inválido conserva el mensaje pendiente, con reintento gradual. No se siguen redirecciones con el token. Los avisos ROP y conteos utilizan otro canal: `INGEFIX_SOFTLAND_ALERT_URL` y `INGEFIX_SOFTLAND_ALERT_TOKEN`. Son contratos internos del puente; no se presentan como un formato nativo universal de Softland.
 
 Consulta manual de la cola: `python integration/send_picking.py`. Entrega manual, con entorno configurado: `python integration/send_picking.py --send`. Utilizar un solo despachador y mantener la deduplicación del receptor.
 

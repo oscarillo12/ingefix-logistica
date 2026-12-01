@@ -16,7 +16,7 @@ for name in ('seed.json','evidence.json','ledger.json'):
     if (root/'data'/name).is_file():
         (target/'data').mkdir(exist_ok=True);shutil.copy2(root/'data'/name,target/'data'/name)
 shutil.copy2(root/'render.yaml',target/'render.yaml')
-for name in ('OPERACION_V3.md','VALOR_PARA_INGEFIX.md','P1_BODEGA_PICKING.md'):
+for name in ('OPERACION_V3.md','VALOR_PARA_INGEFIX.md','P1_BODEGA_PICKING.md','INTEGRACION_SOFTLAND_INVESTIGADA.md'):
     (target/'docs').mkdir(exist_ok=True);shutil.copy2(root/'docs'/name,target/'docs'/name)
 (target/'README.md').write_text('''# INGEFIX · Control y disponibilidad de inventario
 
@@ -27,6 +27,8 @@ parcial y conciliación logística de notas de crédito.
 Incluye bodega 3D basada en los modelos FlexSim, ubicaciones codificadas,
 prioridad P1 para 147 SKU, ruta de picking, reservas, escaneo al retirar y
 embalar, revisión 5S y cola de señales de salida para un puente Softland.
+La bodega 3D es la pantalla de inicio. Hay gráficas ROP por producto, tareas
+automáticas de conteo e inspección del contrato API entregado por TI.
 Consultar [operación P1](docs/P1_BODEGA_PICKING.md). El puente real requiere
 configuración y validación de TI.
 

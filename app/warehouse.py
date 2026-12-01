@@ -1,6 +1,8 @@
 """Transactional picking, location locks, packing and durable ERP outbox."""
 import json
 import uuid
+import hashlib
+from datetime import datetime, timezone
 from pathlib import Path
 
 LAYOUT = json.loads((Path(__file__).resolve().parent/'warehouse-layout.json').read_text(encoding='utf-8'))
@@ -12,6 +14,11 @@ def initialize(db):
     CREATE TABLE IF NOT EXISTS pick_scans(request_id TEXT PRIMARY KEY, order_id TEXT, code TEXT, stage TEXT, quantity REAL, operator TEXT, created_at TEXT);
     CREATE TABLE IF NOT EXISTS softland_outbox(id TEXT PRIMARY KEY, order_id TEXT UNIQUE, payload TEXT, status TEXT, receipt TEXT, created_at TEXT);
     CREATE TABLE IF NOT EXISTS five_s(code TEXT PRIMARY KEY, status TEXT, operator TEXT, note TEXT, updated_at TEXT);
+    CREATE TABLE IF NOT EXISTS warehouse_count_tasks(id TEXT PRIMARY KEY,code TEXT,context TEXT UNIQUE,snapshot_version TEXT,severity TEXT,status TEXT,assignee TEXT,created_at TEXT,updated_at TEXT,count_id TEXT);
+    CREATE TABLE IF NOT EXISTS softland_profile(id INTEGER PRIMARY KEY,body TEXT);
+    CREATE TABLE IF NOT EXISTS bridge_delivery(event_id TEXT PRIMARY KEY,attempts INTEGER,last_attempt TEXT,next_attempt TEXT,last_error TEXT);
+    CREATE INDEX IF NOT EXISTS warehouse_task_code_status ON warehouse_count_tasks(code,status);
+    CREATE INDEX IF NOT EXISTS warehouse_outbox_status ON softland_outbox(status,created_at);
     ''')
 
 def slots():
@@ -28,6 +35,37 @@ def slots():
 
 SLOTS=slots()
 SLOT_BY_CODE={s['code']:s for s in SLOTS}
+
+def sync_alert_tasks(db,products):
+    """Create one durable in-app task and bridge event per inventory context."""
+    stamp=datetime.now(timezone.utc).isoformat()
+    for p in products:
+        severity='critical' if p.get('wms_alert') else 'warning' if p.get('count_alert') else None
+        context=hashlib.sha256(json.dumps([p['code'],p['snapshot_version'],p.get('position'),p.get('rop'),p.get('count_trigger')],sort_keys=True).encode()).hexdigest()
+        obsolete=[r['id'] for r in db.execute("SELECT id FROM warehouse_count_tasks WHERE code=? AND status IN ('pending','assigned') AND (context<>? OR ? IS NULL)",(p['code'],context,severity))]
+        for ident in obsolete:
+            db.execute("UPDATE warehouse_count_tasks SET status=?,updated_at=? WHERE id=?",('superseded' if severity else 'resolved',stamp,ident))
+            db.execute("UPDATE softland_outbox SET status='superseded' WHERE order_id=? AND status='pending'",('ALERT:'+ident,))
+        if not severity:continue
+        ident='CT-'+context[:16].upper()
+        previous=db.execute('SELECT * FROM warehouse_count_tasks WHERE context=?',(context,)).fetchone()
+        if previous:
+            if previous['status'] in ('superseded','resolved'):
+                db.execute("UPDATE warehouse_count_tasks SET status='pending',assignee='',updated_at=? WHERE id=?",(stamp,previous['id']))
+                db.execute("UPDATE softland_outbox SET status='pending' WHERE order_id=? AND status='superseded'",('ALERT:'+previous['id'],))
+            continue
+        db.execute('INSERT INTO warehouse_count_tasks VALUES(?,?,?,?,?,?,?,?,?,NULL)',(ident,p['code'],context,p['snapshot_version'],severity,'pending','',stamp,stamp))
+        event='WMS-ROP-'+ident
+        payload=dict(schema='ingefix.wms.event/v1',event_id=event,type='inventory.rop.warning',task_id=ident,warehouse='08',code=p['code'],location=p['location'],severity=severity,position=p['position'],available=p['position']-p['in_transit'],rop=p['rop'],count_trigger=p['count_trigger'],snapshot_at=p['snapshot_at'],created_at=stamp,action='physical_count_required',erp_adjustment=False)
+        db.execute('INSERT OR IGNORE INTO softland_outbox VALUES(?,?,?,?,?,?)',(event,'ALERT:'+ident,json.dumps(payload,ensure_ascii=False),'pending',None,stamp))
+
+def complete_count_tasks(db,code,count_id,quantity,operator,stamp):
+    for task in db.execute("SELECT * FROM warehouse_count_tasks WHERE code=? AND status IN ('pending','assigned')",(code,)).fetchall():
+        db.execute("UPDATE warehouse_count_tasks SET status='counted',count_id=?,assignee=?,updated_at=? WHERE id=?",(count_id,operator,stamp,task['id']))
+        db.execute("UPDATE softland_outbox SET status='superseded' WHERE order_id=? AND status='pending'",('ALERT:'+task['id'],))
+        event='WMS-COUNT-'+task['id']
+        payload=dict(schema='ingefix.wms.event/v1',event_id=event,type='inventory.count.completed',task_id=task['id'],count_id=count_id,code=code,quantity=quantity,operator=operator,warehouse='08',snapshot_version=task['snapshot_version'],created_at=stamp,erp_adjustment=False)
+        db.execute('INSERT OR IGNORE INTO softland_outbox VALUES(?,?,?,?,?,?)',(event,'COUNT:'+task['id'],json.dumps(payload,ensure_ascii=False),'pending',None,stamp))
 
 def adjustments(db):
     return {r['code']:r['q'] for r in db.execute("SELECT l.code,SUM(l.quantity) q FROM pick_lines l JOIN picks p ON p.id=l.order_id WHERE p.status IN ('picking','packing') OR (p.status='dispatched' AND l.reconciled IS NULL) GROUP BY l.code")}
@@ -74,8 +112,12 @@ def read_state(db,products):
         p['wms_available']=p['position']-p['in_transit'] if p['position'] is not None else None
         p['five_s']=holds.get(p['code'])
         if p['five_s'] and p['five_s']['status']!='restored':p['wms_available']=0 if p['wms_available'] is not None else None
+    sync_alert_tasks(db,products)
+    tasks=[dict(r) for r in db.execute("SELECT * FROM warehouse_count_tasks ORDER BY CASE severity WHEN 'critical' THEN 0 ELSE 1 END,created_at DESC")]
+    profile=db.execute('SELECT body FROM softland_profile WHERE id=1').fetchone()
     return dict(layout=LAYOUT,slots=SLOTS,orders=orders,suggestions=suggestions,
-                outbox=[dict(r) for r in db.execute('SELECT * FROM softland_outbox ORDER BY created_at DESC')],
+                count_tasks=tasks,softland_profile=json.loads(profile[0]) if profile else {},
+                outbox=[dict(r) for r in db.execute('SELECT o.*,d.attempts,d.last_attempt,d.next_attempt,d.last_error FROM softland_outbox o LEFT JOIN bridge_delivery d ON d.event_id=o.id ORDER BY o.created_at DESC')],
                 inactive=[p['code'] for p in products if p['outbound']==0],
                 stats=dict(a=sum(p['abc']=='A' for p in products),priority=sum(p['priority_p1'] for p in products),inactive=sum(p['outbound']==0 for p in products),located=sum(bool(p['location']) for p in products),capacity=len(SLOTS)))
 
@@ -83,6 +125,32 @@ def mutate(db,path,b,helpers,products):
     required,number,now,log=helpers
     op=required(b.get('operator'),'Responsable',80)
     bycode={p['code']:p for p in products}
+    if path=='/api/warehouse/count-task':
+        task=db.execute('SELECT * FROM warehouse_count_tasks WHERE id=?',(b.get('task_id'),)).fetchone()
+        if not task or task['status'] not in ('pending','assigned'):raise ValueError('Tarea cerrada o no encontrada; actualice la bodega')
+        if task['assignee'] and task['assignee']!=op:raise ValueError('La tarea ya está asignada a '+task['assignee'])
+        db.execute("UPDATE warehouse_count_tasks SET status='assigned',assignee=?,updated_at=? WHERE id=?",(op,now(),task['id']))
+        log(db,'Conteo ROP asignado',f'{task["id"]}; {task["code"]}; {op}')
+        return dict(ok=True)
+    if path=='/api/warehouse/softland-profile':
+        mode=b.get('mode')
+        if mode not in ('wms_batch','api_bridge','read_only'):raise ValueError('Seleccione un mecanismo de integración')
+        previous=db.execute('SELECT body FROM softland_profile WHERE id=1').fetchone()
+        profile=dict(mode=mode,version=str(b.get('version','')).strip()[:100],contact=str(b.get('contact','')).strip()[:150],module=str(b.get('module','')).strip()[:150],notes=str(b.get('notes','')).strip()[:1000],operator=op,updated_at=now(),provider_confirmed=b.get('provider_confirmed') is True)
+        if previous and json.loads(previous[0]).get('contract'):profile['contract']=json.loads(previous[0])['contract']
+        if profile['provider_confirmed'] and not all(profile[k] for k in ('version','contact','module')):raise ValueError('Complete versión, contacto TI/proveedor y módulo antes de confirmar')
+        db.execute('INSERT INTO softland_profile VALUES(1,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body',(json.dumps(profile,ensure_ascii=False),))
+        log(db,'Perfil de integración Softland',f'{mode}; datos del proveedor registrados por {op}')
+        return dict(ok=True)
+    if path=='/api/warehouse/softland-contract':
+        from softland_contract import inspect_contract
+        contract=inspect_contract(b.get('content'))
+        previous=db.execute('SELECT body FROM softland_profile WHERE id=1').fetchone()
+        profile=json.loads(previous[0]) if previous else {}
+        profile['contract']=contract
+        db.execute('INSERT INTO softland_profile VALUES(1,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body',(json.dumps(profile,ensure_ascii=False),))
+        log(db,'Contrato API inspeccionado',f'{contract["title"]}; {contract["operation_count"]} operaciones; {op}; sin envío a ERP')
+        return dict(ok=True,contract=contract)
     if path=='/api/warehouse/assign':
         code=required(b.get('code'),'SKU',100);loc=required(b.get('location'),'Ubicación',80)
         if code not in bycode or loc not in SLOT_BY_CODE:raise ValueError('Producto o ubicación codificada no válidos')
@@ -105,16 +173,29 @@ def mutate(db,path,b,helpers,products):
         if db.execute('SELECT 1 FROM picks WHERE reference=?',(ref,)).fetchone():raise ValueError('Esa orden de pedido ya existe')
         lines=b.get('lines')
         if not isinstance(lines,list) or not 1<=len(lines)<=200:raise ValueError('Agregue entre 1 y 200 productos')
-        checked=[];seen=set()
+        checked=[];seen=set();new_locations={}
         for line in lines:
-            code=line.get('code');qty=number(line.get('quantity'),'Cantidad',.001)
+            if not isinstance(line,dict):raise ValueError('Cada línea debe indicar producto y cantidad')
+            entered=required(line.get('code'),'Código de producto',100)
+            code=next((c for c in bycode if c.casefold()==entered.casefold()),entered)
+            qty=number(line.get('quantity'),'Cantidad',.001)
             p=bycode.get(code)
             if not p or code in seen:raise ValueError('SKU desconocido o repetido')
             seen.add(code)
-            if p['location'] not in SLOT_BY_CODE:raise ValueError(f'{code}: confirme una ubicación codificada en el plano')
+            loc=p['location']
+            if loc not in SLOT_BY_CODE:
+                loc=line.get('location')
+                if loc not in SLOT_BY_CODE or line.get('location_confirmed') is not True:raise ValueError(f'{code}: código reconocido; falta confirmar su ubicación física para crear la ruta')
+                if (p['abc']=='A' or p['priority_p1']) and SLOT_BY_CODE[loc]['level']>2:raise ValueError(f'{code}: prioridad P1 requiere nivel 1 o 2')
+                if location_locked(db,code):raise ValueError('Producto bloqueado por otro picking')
+                if loc in new_locations.values() or db.execute('SELECT 1 FROM products WHERE location=? AND code<>?',(loc,code)).fetchone():raise ValueError('Una de las posiciones seleccionadas ya está ocupada')
+                new_locations[code]=loc
             if p['wms_available'] is None or qty>p['wms_available']:raise ValueError(f'{code}: saldo disponible insuficiente o desconocido')
-            checked.append((code,p['location'],qty,p['snapshot_version']))
+            checked.append((code,loc,qty,p['snapshot_version']))
         ident='PK-'+uuid.uuid4().hex[:10].upper()
+        for code,loc in new_locations.items():
+            db.execute('UPDATE products SET location=? WHERE code=?',(loc,code))
+            log(db,'Ubicación confirmada al emitir picking',f'{code}; {loc}; {op}')
         db.execute('INSERT INTO picks VALUES(?,?,?,?,?,?,NULL)',(ident,request,ref,op,'picking',now()))
         for code,loc,qty,version in checked:db.execute('INSERT INTO pick_lines(order_id,code,location,quantity,snapshot_version) VALUES(?,?,?,?,?)',(ident,code,loc,qty,version))
         log(db,'Picking emitido',f'{ident}: {ref}; {op}; stock reservado');return dict(id=ident)

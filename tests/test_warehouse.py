@@ -75,7 +75,7 @@ class WarehouseTests(unittest.TestCase):
         self.assertEqual(self.product()['wms_available'],7)
     def test_route_and_slotting_reference_flexsim(self):
         self.assertEqual(len(warehouse.SLOTS),390)
-        w=server.state(self.db)['warehouse'];self.assertEqual(len(w['layout']['propuesto']['objects']),9)
+        w=server.state(self.db)['warehouse'];self.assertEqual(len([o for o in w['layout']['propuesto']['objects'] if o['name'] in ('R1','R2','R3','R4')]),4)
         self.assertEqual(w['stats']['priority'],147)
         bycode={p['code']:p for p in server.state(self.db)['products']}
         for s in w['suggestions']:
@@ -91,5 +91,46 @@ class WarehouseTests(unittest.TestCase):
         self.scan(ident,'packed',10);self.call('dispatch',id=ident)
         self.assertEqual(self.product()['location'],'');self.assertEqual(self.product()['wms_available'],0)
         self.assertEqual(self.product()['wms_stock'],0)
+    def test_valid_unlocated_code_can_confirm_location_atomically_in_order(self):
+        self.db.execute("UPDATE products SET location='' WHERE code=?",(self.code,))
+        line=dict(code='  '+self.code.lower()+' ',quantity=2,location='TCO-R3-M06-N1-C3',location_confirmed=True)
+        result=self.call('orders',request_id=str(uuid.uuid4()),reference='NV-UNLOCATED',lines=[line])
+        self.assertEqual(self.product()['location'],line['location']);self.assertEqual(self.product()['wms_available'],8)
+        self.assertTrue(result['id'].startswith('PK-'))
+    def test_no_location_assigned_when_another_order_line_is_invalid(self):
+        self.db.execute("UPDATE products SET location='' WHERE code=?",(self.code,))
+        lines=[dict(code=self.code,quantity=2,location='TCO-R3-M06-N1-C3',location_confirmed=True),dict(code='INVALID',quantity=1)]
+        with self.assertRaises(ValueError):self.call('orders',request_id=str(uuid.uuid4()),reference='NV-ATOMIC-LOCATION',lines=lines)
+        self.assertEqual(self.product()['location'],'');self.assertEqual(self.product()['wms_available'],10)
+    def setup_rop(self,stock=6):
+        self.db.execute('DELETE FROM daily');self.db.execute('UPDATE products SET outbound=NULL')
+        self.db.execute('UPDATE products SET outbound=30,erp_stock=? WHERE code=?',(stock,self.code))
+        settings=dict(server.DEFAULT_SETTINGS,planning_confirmed=True,period_confirmed=True,period_days=30,lead_days=4,buffer_days=1,review_days=3)
+        self.db.execute('UPDATE settings SET body=? WHERE id=1',(json.dumps(settings),))
+    def test_rop_tasks_are_deduplicated_and_replace_stale_warning(self):
+        self.setup_rop();a=server.state(self.db)['warehouse'];b=server.state(self.db)['warehouse']
+        self.assertEqual(len(a['count_tasks']),1);self.assertEqual(a['count_tasks'],b['count_tasks'])
+        self.assertEqual(a['count_tasks'][0]['severity'],'warning')
+        self.db.execute('UPDATE products SET erp_stock=4 WHERE code=?',(self.code,))
+        state=server.state(self.db)['warehouse'];active=[t for t in state['count_tasks'] if t['status']=='pending']
+        self.assertEqual(len(active),1);self.assertEqual(active[0]['severity'],'critical')
+        self.assertEqual(sum(e['status']=='pending' for e in state['outbox']),1)
+        self.assertEqual(sum(e['status']=='superseded' for e in state['outbox']),1)
+        self.db.execute('UPDATE products SET erp_stock=6 WHERE code=?',(self.code,))
+        restored=server.state(self.db)['warehouse']
+        active=[t for t in restored['count_tasks'] if t['status']=='pending']
+        self.assertEqual(len(active),1);self.assertEqual(active[0]['severity'],'warning')
+        self.assertEqual(len(restored['count_tasks']),2)
+    def test_assign_and_complete_rop_task_without_adjusting_erp(self):
+        self.setup_rop(stock=4);task=server.state(self.db)['warehouse']['count_tasks'][0]
+        self.call('count-task',task_id=task['id'])
+        p=self.product();request=str(uuid.uuid4())
+        server.mutate(self.db,'/api/counts',dict(request_id=request,code=self.code,quantity=3,location=p['location'],operator='QA',reason='Por investigar',snapshot_version=p['snapshot_version'],task_id=task['id']))
+        state=server.state(self.db);updated=next(t for t in state['warehouse']['count_tasks'] if t['id']==task['id'])
+        self.assertEqual(updated['status'],'counted');self.assertEqual(updated['count_id'],request)
+        self.assertEqual(self.product()['erp_stock'],4)
+        events=[json.loads(e['payload']) for e in state['warehouse']['outbox'] if e['status']=='pending']
+        self.assertEqual(len(events),1);self.assertEqual(events[0]['type'],'inventory.count.completed');self.assertFalse(events[0]['erp_adjustment'])
+        self.assertEqual(len(state['warehouse']['count_tasks']),1)
 
 if __name__=='__main__':unittest.main()
